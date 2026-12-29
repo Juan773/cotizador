@@ -3,7 +3,8 @@
 (function () {
   const UIT = 5500; // UIT 2026 (D.S. 301-2025-EF). Actualizar cada año.
   const TOPE_CONTRATO_MENOR = 8 * UIT;
-  const MAX_ARCHIVO = 3.2 * 1024 * 1024; // Vercel admite 4.5 MB por petición y base64 pesa un tercio más
+  const MAX_IMAGENES = 4 * 1024 * 1024; // caracteres base64: Vercel admite 4.5 MB por petición
+  const MAX_TEXTO = 400000;
 
   let app, $, state;
   let historial = [];
@@ -203,9 +204,9 @@
     $("iaCuerpo").innerHTML = `
       ${error ? `<div class="alerta">${app.escapeHtml(error)}</div>` : ""}
       <label class="ia-zona" id="iaZona">
-        <input type="file" id="iaArchivo" accept=".pdf,.docx,.doc,.xlsx,.xls,image/*" hidden />
+        <input type="file" id="iaArchivo" accept=".pdf,.docx,.xlsx,.xls,image/*" hidden />
         <strong>Elige un archivo o arrástralo aquí</strong>
-        <span>PDF, Word, Excel o foto. Máximo 3 MB.</span>
+        <span>PDF, Word (.docx), Excel o foto. También PDF escaneado.</span>
       </label>
       <div class="field">
         <label>O pega el texto (por ejemplo, de un correo)</label>
@@ -214,7 +215,7 @@
       <div class="ia-acciones">
         <button class="btn btn--primary" id="iaLeerTexto" type="button">Leer texto</button>
       </div>
-      <p class="ia-nota">Usa el plan gratuito de Gemini: Google puede usar el contenido enviado para mejorar sus productos.</p>`;
+      <p class="ia-nota">Usa una IA gratuita: el proveedor puede usar lo que envíes para mejorar sus modelos.</p>`;
     $("iaTexto").value = textoPrevio;
     $("iaArchivo").addEventListener("change", (e) => e.target.files[0] && leerArchivo(e.target.files[0]));
     const zona = $("iaZona");
@@ -229,54 +230,110 @@
     });
   }
 
-  const aBase64 = (blob) => new Promise((ok, falla) => {
-    const r = new FileReader();
-    r.onload = () => ok(r.result.split(",")[1]);
-    r.onerror = () => falla(new Error("No se pudo leer el archivo."));
-    r.readAsDataURL(blob);
+  // Librerías que solo se descargan cuando hacen falta
+  const scripts = {};
+  const cargarScript = (url) => scripts[url] ||= new Promise((ok, falla) => {
+    const el = document.createElement("script");
+    el.src = url;
+    el.onload = ok;
+    el.onerror = () => { delete scripts[url]; falla(new Error("No se pudo cargar el lector de documentos. Revisa tu conexión.")); };
+    document.head.appendChild(el);
   });
 
   // Las fotos del celular se reducen para que entren en la petición
-  async function reducirFoto(archivo) {
-    const img = await createImageBitmap(archivo);
-    const escala = Math.min(1, 2200 / Math.max(img.width, img.height));
+  function aJpeg(fuente, ancho, alto, lado = 1700) {
+    const escala = Math.min(1, lado / Math.max(ancho, alto));
     const canvas = document.createElement("canvas");
-    canvas.width = Math.round(img.width * escala);
-    canvas.height = Math.round(img.height * escala);
-    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-    return new Promise(ok => canvas.toBlob(ok, "image/jpeg", 0.85));
+    canvas.width = Math.round(ancho * escala);
+    canvas.height = Math.round(alto * escala);
+    canvas.getContext("2d").drawImage(fuente, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
   }
 
-  const MIMES = {
-    pdf: "application/pdf",
-    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    doc: "application/msword"
-  };
+  // Une los fragmentos de una página en filas, para que las tablas conserven sus columnas
+  function textoDePagina(items) {
+    const filas = [];
+    items.filter(t => t.str.trim()).forEach(t => {
+      const [x, y] = [t.transform[4], t.transform[5]];
+      let fila = filas.find(f => Math.abs(f.y - y) < 3);
+      if (!fila) filas.push(fila = { y, celdas: [] });
+      fila.celdas.push({ x, fin: x + t.width, str: t.str });
+    });
+    return filas.sort((a, b) => b.y - a.y).map(f => {
+      f.celdas.sort((a, b) => a.x - b.x);
+      return f.celdas.reduce((linea, c, i) => {
+        const hueco = i ? c.x - f.celdas[i - 1].fin : 0;
+        return linea + (hueco > 8 ? " | " : hueco > 1 ? " " : "") + c.str;
+      }, "");
+    }).join("\n");
+  }
+
+  // Lee el texto del PDF; las páginas escaneadas se envían como imagen
+  async function leerPdf(archivo) {
+    const base = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+    await cargarScript(`${base}pdf.min.js`);
+    pdfjsLib.GlobalWorkerOptions.workerSrc = `${base}pdf.worker.min.js`;
+    const pdf = await pdfjsLib.getDocument({ data: await archivo.arrayBuffer() }).promise;
+    const paginas = [], imagenes = [];
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const pagina = await pdf.getPage(n);
+      const contenido = textoDePagina((await pagina.getTextContent()).items);
+      if (contenido.length > 60) {
+        paginas.push(`--- Página ${n} ---\n${contenido}`);
+        continue;
+      }
+      if (imagenes.length >= 8) throw new Error("El PDF escaneado tiene más de 8 páginas. Sube solo las páginas con los ítems.");
+      const vista = pagina.getViewport({ scale: 1 });
+      const viewport = pagina.getViewport({ scale: 1500 / Math.max(vista.width, vista.height) });
+      const canvas = document.createElement("canvas");
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      await pagina.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+      imagenes.push(aJpeg(canvas, canvas.width, canvas.height));
+    }
+    return { texto: paginas.join("\n\n"), imagenes };
+  }
+
+  async function convertir(archivo) {
+    const ext = archivo.name.split(".").pop().toLowerCase();
+    if (ext === "pdf") return leerPdf(archivo);
+    if (ext === "docx") {
+      await cargarScript("https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js");
+      // En HTML se conservan las filas y columnas de las tablas
+      const { value } = await mammoth.convertToHtml({ arrayBuffer: await archivo.arrayBuffer() }, { convertImage: mammoth.images.imgElement(async () => ({ src: "" })) });
+      return { texto: value.replace(/<\/(td|th)>/g, " | ").replace(/<\/(p|tr|li|h\d)>/g, "\n").replace(/<[^>]+>/g, "")
+        .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"') };
+    }
+    if (ext === "xlsx" || ext === "xls") {
+      if (typeof XLSX === "undefined") throw new Error("No cargó el lector de Excel. Revisa tu conexión.");
+      const libro = XLSX.read(new Uint8Array(await archivo.arrayBuffer()), { type: "array" });
+      return { texto: libro.SheetNames.map(h => `HOJA ${h}\n${XLSX.utils.sheet_to_csv(libro.Sheets[h], { blankrows: false })}`).join("\n\n") };
+    }
+    if (archivo.type.startsWith("image/")) {
+      const img = await createImageBitmap(archivo);
+      return { imagenes: [aJpeg(img, img.width, img.height)] };
+    }
+    throw new Error(ext === "doc" ? "Guarda el Word como .docx o PDF y vuelve a subirlo." : "Formato no admitido. Usa PDF, Word, Excel o una foto.");
+  }
 
   async function leerArchivo(archivo) {
-    const ext = archivo.name.split(".").pop().toLowerCase();
+    pantallaCargando();
     try {
-      if (ext === "xlsx" || ext === "xls") {
-        if (typeof XLSX === "undefined") throw new Error("No cargó el lector de Excel. Revisa tu conexión.");
-        const libro = XLSX.read(new Uint8Array(await archivo.arrayBuffer()), { type: "array" });
-        const texto = libro.SheetNames.map(h => `HOJA ${h}\n${XLSX.utils.sheet_to_csv(libro.Sheets[h], { blankrows: false })}`).join("\n\n");
-        return consultar({ texto });
-      }
-      let blob = archivo, mime = MIMES[ext];
-      if (archivo.type.startsWith("image/")) {
-        blob = await reducirFoto(archivo);
-        mime = "image/jpeg";
-      }
-      if (!mime) throw new Error("Formato no admitido. Usa PDF, Word, Excel o una foto.");
-      if (blob.size > MAX_ARCHIVO) throw new Error("El archivo pesa más de 3 MB. Sube solo las páginas con los ítems o pega el texto.");
-      return consultar({ archivo: { data: await aBase64(blob), mime } });
+      const documento = await convertir(archivo);
+      if ((documento.imagenes || []).join("").length > MAX_IMAGENES) throw new Error("Las páginas escaneadas pesan demasiado. Sube solo las que tienen los ítems.");
+      if ((documento.texto || "").length > MAX_TEXTO) throw new Error("El documento es demasiado largo. Sube solo las páginas con los ítems.");
+      await consultar(documento);
     } catch (e) {
-      pantallaSubir(e.message);
+      pantallaSubir(e.name === "PasswordException" ? "El PDF tiene contraseña. Guárdalo sin contraseña y vuelve a subirlo." : e.message);
     }
   }
 
-  async function consultar(documento) {
+  function pantallaCargando() {
     $("iaCuerpo").innerHTML = `<div class="ia-cargando"><div class="ia-giro"></div>Leyendo el documento… puede tardar hasta un minuto.</div>`;
+  }
+
+  async function consultar(documento) {
+    pantallaCargando();
     try {
       const r = await fetch("/api/extraer", {
         method: "POST",

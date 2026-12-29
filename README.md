@@ -42,13 +42,13 @@ npx -y http-server -c-1 -p 8080 .
 
 ## 🤖 Lectura de documentos con IA (gratis)
 
-**Leer requerimiento** y **Leer cotización de proveedor** usan el plan gratuito de Gemini (`api/extraer.js`).
+**Leer requerimiento** y **Leer cotización de proveedor** usan modelos gratuitos de OpenRouter (`api/extraer.js`). Sin saldo comprado permite 50 consultas al día.
 
-1. Crea una clave en https://aistudio.google.com/apikey, en un proyecto **sin facturación**, para que nunca cobre.
-2. En Vercel: *Settings → Environment Variables* → `GEMINI_API_KEY` (Production y Preview) y vuelve a desplegar.
+1. Crea una clave en https://openrouter.ai/settings/keys. No hace falta tarjeta.
+2. En Vercel: *Settings → Environment Variables* → `OPENROUTER_API_KEY` (Production y Preview) y vuelve a desplegar.
 3. Para usarlo en tu computadora, copia `.env.example` a `.env.local`, pega la clave y ejecuta `npm start` con Node 20.12 o superior.
 
-Si un modelo se queda sin cupo, se prueba el siguiente. La lista se cambia con `GEMINI_MODELS`.
+Si un modelo falla o se queda sin cupo, se prueba el siguiente. OpenRouter cambia sus modelos gratuitos cada cierto tiempo: la lista está en `MODELOS` y también se puede cambiar con `IA_MODELOS`. También funciona con `GEMINI_API_KEY`, si el proyecto de Google tiene plan gratuito.
 
 `asistente.js` contiene el catálogo (sale del historial), la numeración, los márgenes y las alertas. **Cada enero hay que actualizar `UIT`** en ese archivo.
 
