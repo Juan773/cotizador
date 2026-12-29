@@ -3,7 +3,12 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 
-const PORT = 8080;
+// Variables de .env.local (por ejemplo GEMINI_API_KEY) para usar la app en esta computadora
+try {
+    process.loadEnvFile(path.join(__dirname, '.env.local'));
+} catch (e) { /* sin .env.local */ }
+
+const PORT = process.env.PORT || 8080;
 const HOST = '127.0.0.1';
 
 // MIME types
@@ -66,6 +71,26 @@ const server = http.createServer((req, res) => {
             });
             return;
         }
+    }
+
+    // Lectura de documentos con IA: misma función que usa Vercel
+    if (urlPath === '/api/extraer') {
+        const trozos = [];
+        req.on('data', (t) => trozos.push(t));
+        req.on('end', () => {
+            try {
+                req.body = JSON.parse(Buffer.concat(trozos).toString('utf8') || '{}');
+            } catch (e) {
+                req.body = {};
+            }
+            res.status = (codigo) => { res.statusCode = codigo; return res; };
+            res.json = (datos) => {
+                res.setHeader('Content-Type', 'application/json; charset=utf-8');
+                res.end(JSON.stringify(datos));
+            };
+            require('./api/extraer.js')(req, res);
+        });
+        return;
     }
 
     // Proxy endpoint for RUC API to avoid CORS
@@ -183,7 +208,6 @@ const server = http.createServer((req, res) => {
     }
 
     // Unified file resolution logic for standalone executable
-    urlPath = req.url.split('?')[0];
     let filePath = urlPath === '/' ? '/index.html' : urlPath;
     const relativePath = filePath.startsWith('/') ? filePath.slice(1) : filePath;
 
@@ -245,5 +269,5 @@ server.listen(PORT, HOST, () => {
     // Open browser automatically
     const start = process.platform === 'win32' ? 'start' :
         process.platform === 'darwin' ? 'open' : 'xdg-open';
-    exec(`${start} ${url}`);
+    if (!process.env.SIN_NAVEGADOR) exec(`${start} ${url}`);
 });

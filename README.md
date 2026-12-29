@@ -40,6 +40,18 @@ npx -y http-server -c-1 -p 8080 .
 4. Haz clic en **"Generar PDF"**
 5. El PDF se descargará automáticamente
 
+## 🤖 Lectura de documentos con IA (gratis)
+
+**Leer requerimiento** y **Leer cotización de proveedor** usan el plan gratuito de Gemini (`api/extraer.js`).
+
+1. Crea una clave en https://aistudio.google.com/apikey, en un proyecto **sin facturación**, para que nunca cobre.
+2. En Vercel: *Settings → Environment Variables* → `GEMINI_API_KEY` (Production y Preview) y vuelve a desplegar.
+3. Para usarlo en tu computadora, copia `.env.example` a `.env.local`, pega la clave y ejecuta `npm start` con Node 20.12 o superior.
+
+Si un modelo se queda sin cupo, se prueba el siguiente. La lista se cambia con `GEMINI_MODELS`.
+
+`asistente.js` contiene el catálogo (sale del historial), la numeración, los márgenes y las alertas. **Cada enero hay que actualizar `UIT`** en ese archivo.
+
 ## 📋 Requisitos
 
 - Node.js (para ejecutar `npx`)

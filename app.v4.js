@@ -18,8 +18,13 @@
   const state = {
     items: [],
     companies: [],
-    selectedCompany: null
+    selectedCompany: null,
+    quoteId: null, // id en Supabase de la cotización abierta (null = nueva)
+    docs: []       // documentos que pide la entidad: { nombre, listo }
   };
+
+  // Campos de texto de cada ítem; el resto son números
+  const CAMPOS_TEXTO = ["desc", "unit", "brand", "model", "origin", "specs"];
 
   // Load companies from JSON
   async function loadCompanies() {
@@ -141,11 +146,9 @@
     if (company.id === 'global') {
       if ($("currencySelectWrap")) $("currencySelectWrap").style.display = "none";
       if ($("currencyInputWrap")) $("currencyInputWrap").style.display = "block";
-      if ($("validityWrap")) $("validityWrap").style.display = "block";
     } else {
       if ($("currencySelectWrap")) $("currencySelectWrap").style.display = "block";
       if ($("currencyInputWrap")) $("currencyInputWrap").style.display = "none";
-      if ($("validityWrap")) $("validityWrap").style.display = "none";
     }
 
     // Apply Layout Variant (New)
@@ -298,47 +301,42 @@
 
   // ── Número a letras (Español, Soles/Dólares) ──────────────
   function numberToWords(amount, currency) {
-    const ones = ['', 'UNO', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE',
-      'DIEZ', 'ONCE', 'DOCE', 'TRECE', 'CATORCE', 'QUINCE', 'DIECISÉIS',
-      'DIECISIETE', 'DIECIOCHO', 'DIECINUEVE'];
-    const tens = ['', '', 'VEINTE', 'TREINTA', 'CUARENTA', 'CINCUENTA', 'SESENTA', 'SETENTA', 'OCHENTA', 'NOVENTA'];
-    const hundreds = ['', 'CIEN', 'DOSCIENTOS', 'TRESCIENTOS', 'CUATROCIENTOS', 'QUINIENTOS',
+    const ones = ['', 'UN', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE',
+      'DIEZ', 'ONCE', 'DOCE', 'TRECE', 'CATORCE', 'QUINCE', 'DIECISÉIS', 'DIECISIETE', 'DIECIOCHO', 'DIECINUEVE',
+      'VEINTE', 'VEINTIÚN', 'VEINTIDÓS', 'VEINTITRÉS', 'VEINTICUATRO', 'VEINTICINCO', 'VEINTISÉIS', 'VEINTISIETE',
+      'VEINTIOCHO', 'VEINTINUEVE'];
+    const tens = ['', '', '', 'TREINTA', 'CUARENTA', 'CINCUENTA', 'SESENTA', 'SETENTA', 'OCHENTA', 'NOVENTA'];
+    const hundreds = ['', 'CIENTO', 'DOSCIENTOS', 'TRESCIENTOS', 'CUATROCIENTOS', 'QUINIENTOS',
       'SEISCIENTOS', 'SETECIENTOS', 'OCHOCIENTOS', 'NOVECIENTOS'];
 
     function toWords(n) {
       if (n === 0) return 'CERO';
-      if (n < 0) return 'MENOS ' + toWords(-n);
-      let result = '';
-      if (n >= 1000000) {
-        const m = Math.floor(n / 1000000);
-        result += (m === 1 ? 'UN MILLÓN' : toWords(m) + ' MILLONES') + ' ';
-        n %= 1000000;
+      const partes = [];
+      const millones = Math.floor(n / 1000000);
+      const miles = Math.floor((n % 1000000) / 1000);
+      let resto = n % 1000;
+      if (millones) partes.push(millones === 1 ? 'UN MILLÓN' : `${toWords(millones)} MILLONES`);
+      if (miles) partes.push(miles === 1 ? 'MIL' : `${toWords(miles)} MIL`);
+      if (resto === 100) {
+        partes.push('CIEN');
+        resto = 0;
+      } else if (resto > 100) {
+        partes.push(hundreds[Math.floor(resto / 100)]);
+        resto %= 100;
       }
-      if (n >= 1000) {
-        const k = Math.floor(n / 1000);
-        result += (k === 1 ? 'MIL' : toWords(k) + ' MIL') + ' ';
-        n %= 1000;
-      }
-      if (n >= 100) {
-        const h = Math.floor(n / 100);
-        result += (n === 100 ? 'CIEN' : hundreds[h]) + ' ';
-        n %= 100;
-      }
-      if (n >= 20) {
-        const t = Math.floor(n / 10);
-        result += tens[t] + (n % 10 ? ' Y ' + ones[n % 10] : '') + ' ';
-      } else if (n > 0) {
-        result += ones[n] + ' ';
-      }
-      return result.trim();
+      if (resto >= 30) partes.push(tens[Math.floor(resto / 10)] + (resto % 10 ? ` Y ${ones[resto % 10]}` : ''));
+      else if (resto > 0) partes.push(ones[resto]);
+      return partes.join(' ');
     }
 
-    const intPart = Math.floor(amount);
-    const decPart = Math.round((amount - intPart) * 100);
-    const currencyWord = (currency === '$') ? 'DÓLARES' : 'SOLES';
-    const centsWord = (currency === '$') ? 'CENTAVOS' : 'CÉNTIMOS';
-    let result = toWords(intPart) + ' ' + currencyWord;
-    if (decPart > 0) result += ' CON ' + toWords(decPart) + ' ' + centsWord;
+    // Se trabaja en céntimos para que las letras coincidan siempre con el total impreso
+    const centimos = Math.round((Number(amount || 0) + Number.EPSILON) * 100);
+    const intPart = Math.floor(centimos / 100);
+    const decPart = centimos % 100;
+    const dolares = currency === '$';
+    let result = `${toWords(intPart)} ${intPart === 1 ? (dolares ? 'DÓLAR' : 'SOL') : (dolares ? 'DÓLARES' : 'SOLES')}`;
+    if (intPart > 0 && intPart % 1000000 === 0) result = result.replace(/ (\S+)$/, ' DE $1');
+    if (decPart > 0) result += ` CON ${toWords(decPart)} ${decPart === 1 ? (dolares ? 'CENTAVO' : 'CÉNTIMO') : (dolares ? 'CENTAVOS' : 'CÉNTIMOS')}`;
     return result;
   }
 
@@ -348,7 +346,13 @@
       cant: prefill?.cant ?? 1,
       priceIncIGV: prefill?.priceIncIGV ?? 0,
       unit: prefill?.unit ?? "UND",
-      image: prefill?.image ?? null
+      image: prefill?.image ?? null,
+      brand: prefill?.brand ?? "",
+      model: prefill?.model ?? "",
+      origin: prefill?.origin ?? "",
+      specs: prefill?.specs ?? "",
+      cost: prefill?.cost ?? 0,
+      margin: prefill?.margin ?? 0
     };
     state.items.push(item);
     renderItems();
@@ -430,8 +434,17 @@
         </div>
         <div class="field">
           <label>Descripción</label>
-          <input data-k="desc" data-i="${idx}" placeholder="Descripción del producto/servicio" value="${escapeHtml(it.desc)}" />
+          <input data-k="desc" data-i="${idx}" list="catalogoProductos" placeholder="Descripción del producto/servicio" value="${escapeHtml(it.desc)}" />
+          <div class="item-hint" data-hint="${idx}"></div>
         </div>
+        <div class="item-grid3">
+          <div class="field"><label>Marca</label><input data-k="brand" data-i="${idx}" value="${escapeHtml(it.brand)}" /></div>
+          <div class="field"><label>Modelo</label><input data-k="model" data-i="${idx}" value="${escapeHtml(it.model)}" /></div>
+          <div class="field"><label>Procedencia</label><input data-k="origin" data-i="${idx}" value="${escapeHtml(it.origin)}" /></div>
+        </div>
+        <div class="field">
+          <label>Especificaciones (salen en el PDF)</label>
+          <textarea data-k="specs" data-i="${idx}" rows="2" placeholder="Opcional">${escapeHtml(it.specs)}</textarea>
         </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
           <div class="field">
@@ -441,6 +454,16 @@
           <div class="field">
             <label>Unidad</label>
             <input data-k="unit" data-i="${idx}" placeholder="UND" value="${escapeHtml(it.unit)}" />
+          </div>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div class="field item-privado">
+            <label>Costo (solo lo ves tú)</label>
+            <input data-k="cost" data-i="${idx}" type="number" min="0" step="0.01" value="${escapeHtml(it.cost || "")}" placeholder="0.00" />
+          </div>
+          <div class="field item-privado">
+            <label>Margen %</label>
+            <input data-k="margin" data-i="${idx}" type="number" step="0.01" value="${escapeHtml(it.margin || "")}" placeholder="0" />
           </div>
         </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
@@ -479,15 +502,15 @@
         });
       }
 
-      row.querySelectorAll("input[data-k]").forEach(inp => {
+      row.querySelectorAll("[data-k]").forEach(inp => {
         inp.addEventListener("input", (e) => {
           const k = e.target.getAttribute("data-k");
           const i = Number(e.target.getAttribute("data-i"));
-          const isStringField = ["desc", "unit"].includes(k);
-          state.items[i][k] = isStringField ? e.target.value : toNumber(e.target.value);
+          state.items[i][k] = CAMPOS_TEXTO.includes(k) ? e.target.value : toNumber(e.target.value);
+          vincularCosto(i, k);
 
           // Only update the importe field for this row, don't re-render everything
-          if (k === "cant" || k === "priceIncIGV") {
+          if (["cant", "priceIncIGV", "cost", "margin"].includes(k)) {
             const importeField = document.querySelector(`.importe-field[data-i="${i}"]`);
             if (importeField) {
               importeField.value = (toNumber(state.items[i].cant) * toNumber(state.items[i].priceIncIGV)).toFixed(2);
@@ -502,6 +525,46 @@
     });
   }
 
+  // Costo + margen -> precio; si se cambia el precio, se recalcula el margen
+  function vincularCosto(i, campo) {
+    const it = state.items[i];
+    if (!(it.cost > 0)) return;
+    let destino;
+    if (campo === "cost" || campo === "margin") {
+      it.priceIncIGV = redondear(it.cost * (1 + toNumber(it.margin) / 100));
+      destino = "priceIncIGV";
+    } else if (campo === "priceIncIGV") {
+      it.margin = redondear((it.priceIncIGV / it.cost - 1) * 100);
+      destino = "margin";
+    } else return;
+    const inp = document.querySelector(`#itemsBody [data-k="${destino}"][data-i="${i}"]`);
+    if (inp) inp.value = it[destino];
+  }
+
+  function redondear(n) {
+    return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+  }
+
+  // Modos de IGV: add = se suma al total · included = ya está en el precio · none = sin IGV
+  const MODOS_IGV = {
+    add: { boton: "+ IGV", nota: "* Los precios unitarios NO INCLUYEN IGV (se agrega en el total)" },
+    included: { boton: "IGV incluido", nota: "* Los precios unitarios de los productos INCLUYEN IGV" },
+    none: { boton: "Sin IGV", nota: "* Precios sin IGV" }
+  };
+
+  function getIgvMode() {
+    return $("btnToggleIgv")?.getAttribute("data-igv") || "add";
+  }
+
+  function setIgvMode(modo) {
+    const btn = $("btnToggleIgv");
+    if (!btn) return;
+    const m = MODOS_IGV[modo] ? modo : "add";
+    btn.setAttribute("data-igv", m);
+    btn.textContent = MODOS_IGV[m].boton;
+    btn.classList.toggle("is-sin-igv", m === "none");
+  }
+
   function computeTotals() {
     let subtotal = state.items.reduce((acc, it) => acc + toNumber(it.cant) * toNumber(it.priceIncIGV), 0);
     const discount = toNumber($("discount").value);
@@ -511,6 +574,11 @@
     const btnToggleIgv = $("btnToggleIgv");
     if (btnToggleIgv && btnToggleIgv.getAttribute("data-igv") === "none") {
       rate = 0;
+    }
+    // Precios con IGV incluido: se separa la base para que el total sea la suma de los ítems
+    if (getIgvMode() === "included") {
+      taxable = taxable / (1 + rate);
+      subtotal = subtotal / (1 + rate);
     }
 
     let tax = taxable * rate;
@@ -685,12 +753,14 @@
     setText("p_clientDepartment", $("clientDepartment").value);
     setText("p_clientDistrict", $("clientDistrict").value);
     setText("p_currency", getCurrency());
-    setText("p_validity", $("validity")?.value || "15 días");
+    setText("p_validity", $("validity")?.value || "15 días calendario");
 
     // Condiciones
     setText("p_paymentTerms", $("paymentTerms").value);
     setText("p_delivery", $("delivery").value);
-    setText("p_delivery_foot", $("delivery").value);
+    setText("p_delivery_foot", $("deliveryPlace").value);
+    document.querySelectorAll("#pdfRoot .classic-igv-note").forEach(el => { el.textContent = MODOS_IGV[getIgvMode()].nota; });
+    renderRequerimiento();
 
     // Items preview
     const pBody = $("p_itemsBody");
@@ -705,6 +775,11 @@
         const tr = document.createElement("tr");
 
         let descHtml = `<div style="font-weight:700;font-size:10px;">${escapeHtml(it.desc || '')}</div>`;
+        const ficha = [["Marca", it.brand], ["Modelo", it.model], ["Procedencia", it.origin]]
+          .filter(([, v]) => v && String(v).trim())
+          .map(([k, v]) => `${k}: ${escapeHtml(v)}`).join(" · ");
+        if (ficha) descHtml += `<div class="item-ficha">${ficha}</div>`;
+        if (it.specs && it.specs.trim()) descHtml += `<div class="item-specs">${escapeHtml(it.specs)}</div>`;
 
         const imgHtml = it.image ? `<img src="${it.image}" style="max-height: 40px; border-radius: 4px;"/>` : '';
         const cId = state.selectedCompany?.id || 'dtg';
@@ -797,6 +872,38 @@
   }
 
 
+  // Bloque del requerimiento al pie del PDF: solo aparece si hay datos de la entidad
+  function renderRequerimiento() {
+    const root = $("pdfRoot");
+    if (!root) return;
+    let bloque = $("p_requerimiento");
+    const valor = (id) => ($(id)?.value || "").trim();
+    const filas = [
+      ["Requerimiento N°", valor("reqNo")],
+      ["Objeto", valor("reqObject")],
+      ["Garantía", valor("warranty")],
+      // La plantilla de DTG ya tiene su propia línea de lugar de entrega
+      ["Lugar de entrega", $("p_delivery_foot") ? "" : valor("deliveryPlace")]
+    ].filter(([, v]) => v);
+
+    if (!filas.length) {
+      if (bloque) bloque.remove();
+      return;
+    }
+    // Datos que la entidad necesita y que algunas plantillas no muestran
+    if (!$("p_validity")) filas.push(["Vigencia de la oferta", valor("validity")]);
+    if (!$("p_paymentTerms") && valor("paymentTerms")) filas.push(["Forma de pago", valor("paymentTerms")]);
+
+    if (!bloque) {
+      bloque = document.createElement("div");
+      bloque.id = "p_requerimiento";
+      bloque.className = "req-bloque";
+      root.appendChild(bloque);
+    }
+    bloque.innerHTML = filas.filter(([, v]) => v)
+      .map(([k, v]) => `<div><strong>${k}:</strong> ${escapeHtml(v)}</div>`).join("");
+  }
+
   function validateBeforeGenerate() {
     // Basic required fields
     const required = [
@@ -818,6 +925,8 @@
 
   async function generatePDF() {
     if (!validateBeforeGenerate()) return;
+    const sinPrecio = state.items.filter(it => !(it.priceIncIGV > 0)).length;
+    if (sinPrecio && !confirm(`${sinPrecio} ítem(s) no tienen precio. ¿Generar el PDF de todos modos?`)) return;
 
     const btnGenerate = $("btnGenerate");
     const originalText = btnGenerate.textContent;
@@ -850,7 +959,10 @@
           useCORS: true,
           allowTaint: true,
           backgroundColor: '#ffffff',
-          logging: false
+          logging: false,
+          // Sin esto el PDF sale en blanco si la página está desplazada
+          scrollX: 0,
+          scrollY: 0
         },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
         pagebreak: { mode: ['css', 'legacy'], before: '.page-break-before', avoid: ['tr', 'tbody tr', '.sheet__payment-totals', '.sheet__footer', '.totalBox', '.bankBox--static'] }
@@ -858,76 +970,14 @@
 
       console.log("Generando PDF:", filename);
 
-      // Save quote to Supabase API
-      try {
-        const quoteData = {
-          quote_no: $("quoteNo")?.value || "",
-          company_id: state.selectedCompany?.id || "dtg",
-          client_name: $("clientName")?.value || "Cliente",
-          total: computeTotals().grandTotal,
-          data: {
-            date: $("quoteDate")?.value || todayISO(),
-            client: {
-              name: $("clientName")?.value || "",
-              doc: $("clientDoc")?.value || "",
-              addr: $("clientAddr")?.value || "",
-              contact: $("clientContact")?.value || "",
-              email: $("clientEmail")?.value || "",
-              phone: $("clientPhone")?.value || "",
-            },
-            items: state.items.map(item => ({ ...item })),
-            totals: computeTotals(),
-            conditions: {
-              validity: $("validity")?.value || "",
-              delivery: $("delivery")?.value || "",
-              warranty: $("warranty")?.value || "",
-              currency: $("currency")?.value || "S/",
-            }
-          }
-        };
-
-        const SUPABASE_URL = "https://uoqszlvdibexcouzdemz.supabase.co";
-        const SUPABASE_ANON_KEY = "sb_publishable_Nk0grjHAbyIt5HlmhT5Feg_mAMDZO7z";
-
-        // Check if quote exists to update or insert
-        const checkRes = await fetch(`${SUPABASE_URL}/rest/v1/cotizaciones?quote_no=eq.${quoteData.quote_no}&company_id=eq.${quoteData.company_id}&select=id`, {
-          method: 'GET',
-          headers: {
-            'apikey': SUPABASE_ANON_KEY,
-            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-          }
-        });
-
-        const existing = await checkRes.json();
-
-        if (existing && existing.length > 0) {
-          // Update
-          await fetch(`${SUPABASE_URL}/rest/v1/cotizaciones?id=eq.${existing[0].id}`, {
-            method: 'PATCH',
-            headers: {
-              'apikey': SUPABASE_ANON_KEY,
-              'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-              'Content-Type': 'application/json',
-              'Prefer': 'return=minimal'
-            },
-            body: JSON.stringify(quoteData),
-          });
-        } else {
-          // Insert
-          await fetch(`${SUPABASE_URL}/rest/v1/cotizaciones`, {
-            method: 'POST',
-            headers: {
-              'apikey': SUPABASE_ANON_KEY,
-              'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-              'Content-Type': 'application/json',
-              'Prefer': 'return=minimal'
-            },
-            body: JSON.stringify(quoteData),
-          });
-        }
-
-      } catch (err) {
-        console.error("Failed to build quote data for history:", err);
+      // Se guarda antes de generar; si falla, el PDF se genera igual y se avisa
+      const guardado = await guardarCotizacion();
+      if (guardado.cancelado) {
+        if (benefitsEl && benefitsOrigBorder !== null) benefitsEl.style.border = benefitsOrigBorder;
+        btnGenerate.textContent = originalText;
+        btnGenerate.style.opacity = "";
+        btnGenerate.disabled = false;
+        return;
       }
 
       // Generate PDF as blob (more reliable for downloads)
@@ -962,18 +1012,7 @@
       btnGenerate.textContent = "✓ PDF Generado!";
       btnGenerate.style.background = "#10b981";
 
-      // Show alert with instructions
-      setTimeout(() => {
-        alert(
-          "✅ PDF generado exitosamente!\n\n" +
-          "📁 Busca el archivo en tu carpeta de Descargas:\n" +
-          filename + "\n\n" +
-          "Si no aparece en Descargas:\n" +
-          "• Revisa la barra inferior de Chrome\n" +
-          "• O busca la pestaña nueva que se abrió con el PDF\n" +
-          "• Haz clic derecho → 'Guardar como...'"
-        );
-      }, 1000);
+      avisar(guardado.ok ? `PDF descargado: ${filename}` : `PDF descargado, pero NO se guardó en el historial: ${guardado.error}`, guardado.ok ? "ok" : "error");
 
       // Reset button after 3 seconds
       setTimeout(() => {
@@ -1007,13 +1046,128 @@
     }
   }
 
+  // ── Historial en Supabase ─────────────────────────────────
+  const SUPABASE_URL = "https://uoqszlvdibexcouzdemz.supabase.co";
+  const SUPABASE_ANON_KEY = "sb_publishable_Nk0grjHAbyIt5HlmhT5Feg_mAMDZO7z";
+
+  async function supabase(ruta, opciones = {}) {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${ruta}`, {
+      ...opciones,
+      headers: {
+        'apikey': SUPABASE_ANON_KEY,
+        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+        ...(opciones.headers || {})
+      }
+    });
+    if (!res.ok) {
+      const detalle = await res.json().catch(() => ({}));
+      throw new Error(detalle.message || `HTTP ${res.status}`);
+    }
+    const texto = await res.text();
+    return texto ? JSON.parse(texto) : null;
+  }
+
+  // Campos del formulario que se guardan y se recuperan tal cual
+  const CAMPOS_FORM = ["quoteDate", "clientName", "clientDoc", "clientAttn", "clientAddress", "clientDepartment",
+    "clientDistrict", "delivery", "deliveryPlace", "currency", "currencyInput", "validity", "warranty", "paymentTerms",
+    "reqNo", "reqObject", "reqDeadline", "taxRate", "discount", "manualTotal", "manualSubtotal", "manualIGV"];
+
+  function leerCotizacion() {
+    // Toma los valores que están en pantalla para no guardar datos desactualizados
+    document.querySelectorAll("#itemsBody [data-k][data-i]").forEach(inp => {
+      const { k, i } = inp.dataset;
+      if (state.items[i]) state.items[i][k] = CAMPOS_TEXTO.includes(k) ? inp.value : toNumber(inp.value);
+    });
+
+    const t = computeTotals();
+    const form = {};
+    CAMPOS_FORM.forEach(id => { form[id] = $(id)?.value ?? ""; });
+    return {
+      quote_no: $("quoteNo").value.trim(),
+      company_id: state.selectedCompany?.id || "dtg",
+      client_name: form.clientName || "Cliente",
+      total: redondear(t.total),
+      data: {
+        v: 2,
+        date: form.quoteDate || todayISO(),
+        form,
+        igvMode: getIgvMode(),
+        benefits: $("benefitsText")?.innerText || "",
+        docs: state.docs,
+        client: { name: form.clientName, doc: form.clientDoc, addr: form.clientAddress, contact: form.clientAttn },
+        items: state.items.map(item => ({ ...item })),
+        totals: t,
+        conditions: { validity: form.validity, delivery: form.delivery, warranty: form.warranty, currency: getCurrency() }
+      }
+    };
+  }
+
+  async function guardarCotizacion() {
+    try {
+      const cot = leerCotizacion();
+      const filtro = `quote_no=eq.${encodeURIComponent(cot.quote_no)}&company_id=eq.${encodeURIComponent(cot.company_id)}`;
+      const repetidas = await supabase(`cotizaciones?${filtro}&select=id,client_name`);
+      const propia = repetidas.find(q => q.id === state.quoteId);
+      const otra = repetidas.find(q => q.id !== state.quoteId);
+
+      let id = propia?.id;
+      if (!propia && otra) {
+        if (!confirm(`El N° ${cot.quote_no} ya existe (${otra.client_name}).\n\nAceptar: reemplazar esa cotización.\nCancelar: volver para cambiar el número.`)) {
+          return { ok: false, cancelado: true };
+        }
+        id = otra.id;
+      }
+
+      if (id) {
+        await supabase(`cotizaciones?id=eq.${id}`, { method: 'PATCH', body: JSON.stringify(cot) });
+      } else {
+        const filas = await supabase('cotizaciones', { method: 'POST', headers: { 'Prefer': 'return=representation' }, body: JSON.stringify(cot) });
+        id = filas?.[0]?.id ?? null;
+      }
+      state.quoteId = id;
+      window.dispatchEvent(new Event("cotizacion-guardada"));
+      return { ok: true };
+    } catch (err) {
+      console.error("No se pudo guardar la cotización:", err);
+      return { ok: false, error: err.message };
+    }
+  }
+
+  async function guardarDesdeBoton() {
+    if (!validateBeforeGenerate()) return;
+    const btn = $("btnSave");
+    btn.disabled = true;
+    const r = await guardarCotizacion();
+    btn.disabled = false;
+    if (r.cancelado) return;
+    avisar(r.ok ? `Cotización ${$("quoteNo").value} guardada` : `No se guardó: ${r.error}`, r.ok ? "ok" : "error");
+  }
+
+  let avisoTimer;
+  function avisar(texto, tipo = "ok") {
+    const el = $("aviso");
+    if (!el) return;
+    el.textContent = texto;
+    el.className = `aviso is-active aviso--${tipo}`;
+    clearTimeout(avisoTimer);
+    avisoTimer = setTimeout(() => el.classList.remove("is-active"), tipo === "error" ? 9000 : 4000);
+  }
+
   function resetAll() {
-    if (!confirm("¿Seguro que deseas limpiar todo?")) return;
+    if (!confirm("¿Empezar una cotización nueva? Lo que no guardaste se pierde.")) return;
     $("quoteForm").reset();
+    // reset() no limpia los campos ocultos
+    ["manualSubtotal", "manualIGV"].forEach(id => { $(id).value = ""; });
     $("quoteDate").value = todayISO();
+    setIgvMode("add");
     state.items = [];
+    state.docs = [];
+    state.quoteId = null;
     addItem({ desc: "", cant: 1, priceIncIGV: 0, unit: "UND" });
     syncPreview();
+    window.dispatchEvent(new Event("cotizacion-cargada"));
+    window.dispatchEvent(new Event("cotizacion-nueva"));
   }
 
   function handleExcelImport(e) {
@@ -1093,7 +1247,8 @@
             cant: cant,
             priceIncIGV: price,
             unit: unit,
-            image: null
+            image: null,
+            brand: "", model: "", origin: "", specs: "", cost: 0, margin: 0
           });
           importedCount++;
         }
@@ -1220,22 +1375,14 @@
     const btnToggleIgv = $("btnToggleIgv");
     if (btnToggleIgv) {
       btnToggleIgv.addEventListener("click", () => {
-        if (btnToggleIgv.getAttribute("data-igv") === "add") {
-          btnToggleIgv.setAttribute("data-igv", "none");
-          btnToggleIgv.textContent = "Sin IGV";
-          btnToggleIgv.style.color = "#ef4444";
-          btnToggleIgv.style.borderColor = "#fca5a5";
-          btnToggleIgv.style.backgroundColor = "#fef2f2";
-        } else {
-          btnToggleIgv.setAttribute("data-igv", "add");
-          btnToggleIgv.textContent = "Con IGV";
-          btnToggleIgv.style.color = "";
-          btnToggleIgv.style.borderColor = "";
-          btnToggleIgv.style.backgroundColor = "";
-        }
+        const modos = Object.keys(MODOS_IGV);
+        setIgvMode(modos[(modos.indexOf(getIgvMode()) + 1) % modos.length]);
         syncPreview();
       });
     }
+
+    const btnSave = $("btnSave");
+    if (btnSave) btnSave.addEventListener("click", guardarDesdeBoton);
 
     const btnGenerate = $("btnGenerate");
     if (btnGenerate) btnGenerate.addEventListener("click", generatePDF);
@@ -1282,9 +1429,6 @@
     const historyLoading = $("historyLoading");
     const historyEmpty = $("historyEmpty");
 
-    const SUPABASE_URL = "https://uoqszlvdibexcouzdemz.supabase.co";
-    const SUPABASE_ANON_KEY = "sb_publishable_Nk0grjHAbyIt5HlmhT5Feg_mAMDZO7z";
-
     const openModal = async () => {
       if (historyModal) historyModal.classList.add("is-active");
       await fetchHistory();
@@ -1304,15 +1448,8 @@
       if (historyEmpty) historyEmpty.style.display = "none";
 
       try {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/cotizaciones?order=created_at.desc`, {
-          method: 'GET',
-          headers: {
-            'apikey': SUPABASE_ANON_KEY,
-            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-            'Content-Type': 'application/json'
-          }
-        });
-        const quotes = await res.json();
+        const quotes = await supabase('cotizaciones?order=created_at.desc');
+        window.dispatchEvent(new CustomEvent("historial", { detail: quotes }));
 
         if (!quotes || quotes.length === 0) {
           if (historyEmpty) historyEmpty.style.display = "block";
@@ -1336,25 +1473,29 @@
 
       quotes.forEach(quote => {
         const formattedDate = new Date(quote.created_at).toLocaleString("es-PE");
-        const grandTotal = quote.total ? quote.total.toFixed(2) : "0.00";
+        // Las cotizaciones antiguas no tienen la columna total: se toma del detalle
+        const grandTotal = fmtNum(quote.total ?? quote.data?.totals?.total);
         const currency = quote.data?.conditions?.currency || "S/";
         const clientName = quote.client_name || "Cliente sin nombre";
         const quoteNo = quote.quote_no || "S/N";
 
         const el = document.createElement("div");
         el.className = "history-item";
+        el.dataset.buscar = [quoteNo, clientName, quote.company_id, quote.data?.form?.reqNo,
+          ...(quote.data?.items || []).map(i => i.desc)].join(" ").toLowerCase();
         el.innerHTML = `
           <div class="history-item__info">
             <div class="history-item__title">
-              Quotation #${quoteNo} 
+              ${escapeHtml(quoteNo)} 
               <span class="pill" style="font-size: 10px; padding: 2px 6px;">${currency} ${grandTotal}</span>
             </div>
-            <div class="history-item__meta">${clientName}</div>
-            <div class="history-item__date">${formattedDate}</div>
+            <div class="history-item__meta">${escapeHtml(clientName)}</div>
+            <div class="history-item__date">${formattedDate} · ${escapeHtml(nombreEmpresa(quote.company_id))}</div>
           </div>
           <div class="history-item__actions">
             <!-- Save ID but also pass the full data object via closure -->
-            <button class="btn btn--primary btn-load-quote" data-id="${quote.id}" style="padding: 6px 12px; font-size: 12px;">Cargar</button>
+            <button class="btn btn--primary btn-load-quote" data-id="${quote.id}" style="padding: 6px 12px; font-size: 12px;">Abrir</button>
+            <button class="btn btn--secondary btn-dup-quote" data-id="${quote.id}" style="padding: 6px 12px; font-size: 12px;">Duplicar</button>
             <button class="btn btn--secondary btn-del-quote" data-id="${quote.id}" style="padding: 6px 8px; font-size: 12px; border-color: rgba(239, 68, 68, 0.4); color: #fca5a5;">✖</button>
           </div>
         `;
@@ -1369,7 +1510,25 @@
           const quoteRow = quotes.find(q => q.id == id);
           if (quoteRow && quoteRow.data) {
             loadQuote(quoteRow.data, quoteRow.quote_no, quoteRow.company_id);
+            state.quoteId = quoteRow.id;
           }
+        });
+      });
+
+      // Duplicar: mismos ítems y condiciones, con número y fecha nuevos
+      document.querySelectorAll(".btn-dup-quote").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          const quoteRow = quotes.find(q => q.id == e.target.getAttribute("data-id"));
+          if (!quoteRow?.data) return;
+          loadQuote(quoteRow.data, "", quoteRow.company_id);
+          state.quoteId = null;
+          $("quoteDate").value = todayISO();
+          ["reqNo", "reqObject", "reqDeadline"].forEach(id => { $(id).value = ""; });
+          state.docs = [];
+          syncPreview();
+          window.dispatchEvent(new Event("cotizacion-cargada"));
+          window.dispatchEvent(new Event("cotizacion-nueva"));
+          avisar("Copia lista: cambia el cliente y revisa los precios");
         });
       });
 
@@ -1378,72 +1537,82 @@
           if (!confirm("¿Seguro que deseas eliminar esta cotización de la Nube?")) return;
           const id = e.target.getAttribute("data-id");
           try {
-            await fetch(`${SUPABASE_URL}/rest/v1/cotizaciones?id=eq.${id}`, {
-              method: "DELETE",
-              headers: {
-                'apikey': SUPABASE_ANON_KEY,
-                'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-              }
-            });
+            await supabase(`cotizaciones?id=eq.${id}`, { method: "DELETE" });
+            if (state.quoteId == id) state.quoteId = null;
             fetchHistory(); // refresh
           } catch (err) {
             console.error("Error deleting quote from Supabase:", err);
+            avisar(`No se eliminó: ${err.message}`, "error");
           }
         });
       });
     }
 
+    function nombreEmpresa(companyId) {
+      const id = idEmpresa(companyId);
+      return state.companies.find(c => c.id === id)?.nombre_comercial || id;
+    }
+
     function loadQuote(quoteData, quoteNo, companyId) {
       if (!quoteData) return;
 
-      // Basic info
-      if ($("quoteNo") && quoteNo) $("quoteNo").value = quoteNo;
-      if ($("quoteDate") && quoteData.date) $("quoteDate").value = quoteData.date;
+      $("quoteNo").value = quoteNo || "";
+      if (companyId) selectCompany(idEmpresa(companyId));
 
-      // Select correct company
-      if (companyId) {
-        let finalCompanyId = companyId;
-        if (typeof companyId === 'string' && companyId.trim().startsWith('{')) {
-          try {
-            finalCompanyId = JSON.parse(companyId).id;
-          } catch (e) { }
-        } else if (typeof companyId === 'object' && companyId !== null) {
-          finalCompanyId = companyId.id;
-        }
-
-        if ($("companySelect")) $("companySelect").value = finalCompanyId;
-        selectCompany(finalCompanyId);
+      const poner = (id, valor) => { if ($(id)) $(id).value = valor ?? ""; };
+      if (quoteData.form) {
+        CAMPOS_FORM.forEach(id => poner(id, quoteData.form[id]));
+        setIgvMode(quoteData.igvMode);
+        if ($("benefitsText")) $("benefitsText").innerText = quoteData.benefits || "";
+      } else {
+        // Formato anterior: solo guardaba cliente, RUC, validez, entrega y moneda
+        CAMPOS_FORM.forEach(id => poner(id, ""));
+        const c = quoteData.conditions || {};
+        const t = quoteData.totals || {};
+        poner("quoteDate", quoteData.date || todayISO());
+        poner("clientName", quoteData.client?.name);
+        poner("clientDoc", quoteData.client?.doc);
+        poner("validity", c.validity || "15 días calendario");
+        poner("delivery", c.delivery);
+        poner("currency", c.currency || "S/");
+        poner("currencyInput", c.currency || "S/");
+        poner("discount", t.discount || 0);
+        // El IGV y los montos escritos a mano se deducen de los totales guardados
+        const base = Math.max(0, (t.subtotal || 0) - (t.discount || 0));
+        poner("taxRate", 18);
+        setIgvMode(base > 0 && !t.tax ? "none" : "add");
+        if (t.isManual && t.total) poner("manualTotal", redondear(t.total));
       }
 
-      // Client
-      if (quoteData.client) {
-        if ($("clientDoc")) $("clientDoc").value = quoteData.client.doc || "";
-        if ($("clientName")) $("clientName").value = quoteData.client.name || "";
-        if ($("clientAddr")) $("clientAddr").value = quoteData.client.addr || "";
-        if ($("clientContact")) $("clientContact").value = quoteData.client.contact || "";
-        if ($("clientEmail")) $("clientEmail").value = quoteData.client.email || "";
-        if ($("clientPhone")) $("clientPhone").value = quoteData.client.phone || "";
-      }
-
-      // Conditions
-      if (quoteData.conditions) {
-        if ($("validity")) $("validity").value = quoteData.conditions.validity || "";
-        if ($("delivery")) $("delivery").value = quoteData.conditions.delivery || "";
-        if ($("warranty")) $("warranty").value = quoteData.conditions.warranty || "";
-        if ($("currency")) $("currency").value = quoteData.conditions.currency || "S/";
-      }
-
-      // Items
-      if (quoteData.items && Array.isArray(quoteData.items)) {
-        state.items = JSON.parse(JSON.stringify(quoteData.items)); // Deep copy
-      }
+      state.docs = Array.isArray(quoteData.docs) ? quoteData.docs.map(d => ({ ...d })) : [];
+      state.items = [];
+      (quoteData.items || []).forEach(it => state.items.push({
+        brand: "", model: "", origin: "", specs: "", cost: 0, margin: 0, ...it
+      }));
 
       renderItems();
       syncPreview();
       closeModal();
+      window.dispatchEvent(new Event("cotizacion-cargada"));
     }
 
     syncPreview();
+
+    // Lo que usa asistente.js (catálogo, numeración, IA)
+    window.Cotizador = {
+      state, $, renderItems, syncPreview, toNumber, redondear, escapeHtml, fmtMoney, fmtNum, computeTotals,
+      getCurrency, getIgvMode, fetchRUCData, avisar, supabase, idEmpresa, handleExcelImport
+    };
+    window.dispatchEvent(new Event("cotizador-listo"));
+  }
+
+  // Algunas filas antiguas guardaron la empresa completa como JSON en vez de su id
+  function idEmpresa(companyId) {
+    if (companyId && typeof companyId === 'object') return companyId.id;
+    if (String(companyId).trim().startsWith('{')) {
+      try { return JSON.parse(companyId).id; } catch (e) { /* se devuelve tal cual */ }
+    }
+    return companyId;
   }
 
   wire();
