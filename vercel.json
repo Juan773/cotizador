@@ -1,5 +1,5 @@
 {
   "functions": {
-    "api/extraer.js": { "maxDuration": 60 }
+    "api/extraer.js": { "maxDuration": 120 }
   }
 }

@@ -329,7 +329,7 @@
   }
 
   function pantallaCargando() {
-    $("iaCuerpo").innerHTML = `<div class="ia-cargando"><div class="ia-giro"></div>Leyendo el documento… puede tardar hasta un minuto.</div>`;
+    $("iaCuerpo").innerHTML = `<div class="ia-cargando"><div class="ia-giro"></div>Leyendo el documento… suele tardar menos de un minuto.</div>`;
   }
 
   async function consultar(documento) {

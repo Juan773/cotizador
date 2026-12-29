@@ -2,10 +2,11 @@
 // y devuelve los datos ordenados. Usa la clave que esté configurada:
 //   OPENROUTER_API_KEY (modelos ":free", sin tarjeta) o GEMINI_API_KEY.
 
-const LIMITE_MS = 55000;
+const LIMITE_MS = 110000;   // tiene que ser menor que maxDuration en vercel.json
+const RELEVO_MS = 10000;    // si un modelo no responde en este tiempo, se lanza otro en paralelo
 const MODELOS = {
     openrouter: {
-        texto: ['z-ai/glm-5.3:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free'],
+        texto: ['z-ai/glm-5.3:free', 'prime-intellect/intellect-4:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free'],
         imagen: ['nvidia/nemotron-3.5-super-vl:free', 'google/gemma-4-31b-it:free', 'particle-ai/particle-1:free']
     },
     gemini: {
@@ -107,19 +108,19 @@ function respuesta(proveedor, cuerpo) {
     return { texto: c?.message?.content || '', cortada: c?.finish_reason === 'length' };
 }
 
-async function consultar(proveedor, modelo, p, espera) {
+async function consultar(proveedor, modelo, p, signal) {
     let r, cuerpo;
     try {
         r = await fetch(p.url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...p.headers },
             body: JSON.stringify(p.cuerpo),
-            signal: AbortSignal.timeout(espera)
+            signal
         });
         cuerpo = JSON.parse(await r.text());
     } catch (e) {
+        if (signal.aborted) throw new ErrorLectura(504, 'La lectura tardó demasiado. Inténtalo otra vez o sube menos páginas.');
         console.error(proveedor, modelo, e.name, e.message);
-        if (e.name === 'TimeoutError') throw new ErrorLectura(504, 'La lectura tardó demasiado. Inténtalo otra vez o sube menos páginas.');
         throw new ErrorLectura(503, 'No se pudo conectar con la IA. Inténtalo otra vez.');
     }
 
@@ -129,7 +130,11 @@ async function consultar(proveedor, modelo, p, espera) {
         const status = Number(error?.code) || (r.ok ? 502 : r.status);
         const detalle = error?.metadata?.raw || error?.message || `HTTP ${status}`;
         console.error(proveedor, modelo, status, detalle);
-        if (status === 429) throw new ErrorLectura(429, 'Se alcanzó el límite gratuito de la IA. Espera un minuto; si sigue igual, se renueva mañana.');
+        if (status === 429) {
+            throw new ErrorLectura(429, /per.?day|daily/i.test(detalle)
+                ? 'Se acabaron las lecturas gratuitas de hoy. Se renuevan mañana.'
+                : 'Los modelos gratuitos están saturados ahora. Inténtalo otra vez en un minuto.');
+        }
         if (status === 401) throw new ErrorLectura(401, 'La clave de la IA no es válida. Revísala en Vercel.');
         throw new ErrorLectura(status, `La IA no pudo leer el documento: ${detalle}`);
     }
@@ -142,6 +147,48 @@ async function consultar(proveedor, modelo, p, espera) {
         console.error(proveedor, modelo, 'respuesta ilegible', texto.slice(0, 200));
         throw new ErrorLectura(502, 'La IA respondió en un formato que no se pudo leer. Inténtalo otra vez.');
     }
+}
+
+// Devuelve la primera lectura válida. Los modelos entran por turnos: el siguiente arranca
+// cuando el anterior falla o lleva RELEVO_MS sin responder.
+function leerConRelevo(proveedor, modelos, armar) {
+    const control = new AbortController();
+    return new Promise((ok, falla) => {
+        let siguiente = 0, activos = 0, ultimo = null, relevo;
+        const terminar = (fn, valor) => {
+            clearTimeout(relevo);
+            clearTimeout(tope);
+            fn(valor);
+            control.abort();
+        };
+        const lanzar = () => {
+            clearTimeout(relevo);
+            if (siguiente >= modelos.length) {
+                if (!activos) terminar(falla, ultimo);
+                return;
+            }
+            const modelo = modelos[siguiente++];
+            const inicio = Date.now();
+            activos++;
+            relevo = setTimeout(lanzar, RELEVO_MS);
+            consultar(proveedor, modelo, armar(modelo), control.signal).then(datos => {
+                if (control.signal.aborted) return;
+                console.log(proveedor, modelo, `ok en ${Date.now() - inicio} ms`);
+                terminar(ok, { datos, modelo });
+            }, e => {
+                activos--;
+                if (control.signal.aborted) return;
+                ultimo = e;
+                if (e.status === 401) terminar(falla, e); // con otro modelo pasaría lo mismo
+                else lanzar();
+            });
+        };
+        const tope = setTimeout(() => {
+            terminar(falla, ultimo?.status === 429 ? ultimo
+                : new ErrorLectura(504, 'Los modelos gratuitos están lentos ahora. Inténtalo otra vez en un momento.'));
+        }, LIMITE_MS);
+        lanzar();
+    });
 }
 
 module.exports = async function handler(req, res) {
@@ -158,21 +205,11 @@ module.exports = async function handler(req, res) {
 
     const propios = (process.env.IA_MODELOS || '').split(',').map(m => m.trim()).filter(Boolean);
     const modelos = propios.length ? propios : MODELOS[proveedor][imagenes.length ? 'imagen' : 'texto'];
-    const limite = Date.now() + LIMITE_MS;
-    let ultimo;
-    for (const [i, modelo] of modelos.entries()) {
-        // Se reserva tiempo para probar otro modelo si este no responde
-        const restante = limite - Date.now();
-        const espera = i < modelos.length - 1 ? restante * 0.65 : restante;
-        if (espera < 3000) break;
-        try {
-            const p = peticion(proveedor, modelo, clave, PROMPTS[tipo], texto, imagenes);
-            return res.status(200).json({ datos: await consultar(proveedor, modelo, p, espera), modelo });
-        } catch (e) {
-            ultimo = e;
-            if (e.status === 401 || e.status === 422) break; // con otro modelo pasaría lo mismo
-        }
+    try {
+        const armar = (modelo) => peticion(proveedor, modelo, clave, PROMPTS[tipo], texto, imagenes);
+        res.status(200).json(await leerConRelevo(proveedor, modelos, armar));
+    } catch (e) {
+        const status = e.status >= 400 && e.status < 600 && e.status !== 401 ? e.status : 502;
+        res.status(status).json({ error: e.message });
     }
-    const status = ultimo?.status >= 400 && ultimo.status < 600 && ultimo.status !== 401 ? ultimo.status : 502;
-    res.status(status).json({ error: ultimo?.message || 'La IA no respondió.' });
 };
