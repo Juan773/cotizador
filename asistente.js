@@ -477,6 +477,7 @@
         <div class="field"><label>Margen %</label><input id="iaMargen" type="number" step="0.01" value="${localStorage.getItem("margenHabitual") || ""}" placeholder="Ej. 25" /></div>
         ${moneda !== app.getCurrency() ? `<div class="field"><label>Multiplicar costos por</label><input id="iaCambio" type="number" step="0.0001" placeholder="Tipo de cambio" /></div>` : ""}
       </div>
+      ${!incluye && !excluye ? `<div class="alerta">No se puede saber si los precios del proveedor incluyen IGV. Revísalo antes de aplicar.</div>` : ""}
       ${nota ? `<label class="ia-opcion"><input type="checkbox" id="iaAjuste" checked /> ${nota}</label>` : ""}
       <div class="ia-tabla"><table>
         <thead><tr><th></th><th>Producto del proveedor</th><th>Costo unit.</th><th>Va en</th></tr></thead>

@@ -40,11 +40,12 @@ ${REGLAS}`,
     proveedor: `Extrae de esta cotización de un proveedor este JSON:
 {
  "proveedor": "", "numero": "", "moneda": "S/ o $",
- "incluye_igv": "true si los PRECIOS UNITARIOS ya incluyen IGV, false si no lo incluyen, null si no se puede saber",
+ "subtotal": "monto antes de IGV (valor venta u op. gravada) tal como figura, o null",
+ "total": "importe total a pagar tal como figura, o null",
+ "incluye_igv": "true si el documento DICE que los precios incluyen IGV, false si dice que no lo incluyen, null si no lo dice",
  "validez": "", "plazo_entrega": "", "garantia": "",
  "items": [{"descripcion": "", "especificaciones": "", "cantidad": 1, "unidad": "UND", "marca": "", "modelo": "", "procedencia": "", "precio_unitario": 0}]
 }
-Para saber si incluye IGV compara la suma de los ítems con el subtotal y el total.
 ${REGLAS}`
 };
 
@@ -58,6 +59,18 @@ function leerJson(texto) {
     const fin = texto.lastIndexOf('}');
     if (ini < 0 || fin < ini) throw new Error('sin JSON');
     return JSON.parse(texto.slice(ini, fin + 1));
+}
+
+// La IA se equivoca al decidir si los precios traen IGV: se comprueba sumando los ítems
+function comprobarIgv(datos) {
+    const suma = (datos.items || []).reduce((t, i) => t + (Number(i.cantidad) || 0) * (Number(i.precio_unitario) || 0), 0);
+    const total = Number(datos.total) || 0;
+    const subtotal = Number(datos.subtotal) || 0;
+    const coincide = (monto) => suma > 0 && Math.abs(suma - monto) <= Math.max(1, monto * 0.01);
+    if (!subtotal || !total || Math.abs(total - subtotal) <= total * 0.05) return; // sin IGV separado no se puede comprobar
+    if (coincide(total)) datos.incluye_igv = true;
+    else if (coincide(subtotal)) datos.incluye_igv = false;
+    else datos.incluye_igv = null;
 }
 
 function peticion(proveedor, modelo, clave, prompt, texto, imagenes) {
@@ -207,7 +220,9 @@ module.exports = async function handler(req, res) {
     const modelos = propios.length ? propios : MODELOS[proveedor][imagenes.length ? 'imagen' : 'texto'];
     try {
         const armar = (modelo) => peticion(proveedor, modelo, clave, PROMPTS[tipo], texto, imagenes);
-        res.status(200).json(await leerConRelevo(proveedor, modelos, armar));
+        const lectura = await leerConRelevo(proveedor, modelos, armar);
+        if (tipo === 'proveedor') comprobarIgv(lectura.datos);
+        res.status(200).json(lectura);
     } catch (e) {
         const status = e.status >= 400 && e.status < 600 && e.status !== 401 ? e.status : 502;
         res.status(status).json({ error: e.message });
