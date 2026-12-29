@@ -3,10 +3,10 @@
 //   OPENROUTER_API_KEY (modelos ":free", sin tarjeta) o GEMINI_API_KEY.
 
 const LIMITE_MS = 110000;   // tiene que ser menor que maxDuration en vercel.json
-const RELEVO_MS = 10000;    // si un modelo no responde en este tiempo, se lanza otro en paralelo
+const RELEVO_MS = 15000;    // si un modelo no responde en este tiempo, se lanza otro en paralelo
 const MODELOS = {
     openrouter: {
-        texto: ['z-ai/glm-5.3:free', 'prime-intellect/intellect-4:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free'],
+        texto: ['nvidia/nemotron-3.5-super-vl:free', 'z-ai/glm-5.3:free', 'prime-intellect/intellect-4:free', 'google/gemma-4-31b-it:free'],
         imagen: ['nvidia/nemotron-3.5-super-vl:free', 'google/gemma-4-31b-it:free', 'particle-ai/particle-1:free']
     },
     gemini: {
@@ -84,7 +84,7 @@ function peticion(proveedor, modelo, clave, prompt, texto, imagenes) {
         cuerpo: {
             model: modelo,
             temperature: 0,
-            reasoning: { effort: 'low' },
+            reasoning: { enabled: false }, // copiar datos no lo necesita y triplica la espera
             messages: [{
                 role: 'user',
                 content: [
